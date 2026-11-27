@@ -1,0 +1,105 @@
+{
+  "id": "ops-error-handler-001",
+  "name": "ops-error-handler",
+  "active": true,
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "err-trigger-1",
+      "name": "Error Trigger",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [220, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const crypto = require('crypto');\nconst input = $input.first().json;\nconst secret = $env.WEBHOOK_SECRET || '';\nif (!secret) throw new Error('500 Configuration Error: WEBHOOK_SECRET missing');\n\nconst execution = input.execution || {};\nconst workflow = input.workflow || {};\nconst errorMessage = execution.error?.message || 'Downstream billing engine unreachable after retries';\n\n// Attempt to locate order_id from trigger data or error context\nlet orderId = null;\nconst runData = execution.data?.resultData?.runData || {};\nfor (const nodeName of Object.keys(runData)) {\n  const runs = runData[nodeName];\n  for (const run of runs || []) {\n    const mainOut = run?.data?.main?.[0]?.[0]?.json;\n    if (mainOut?.orderId) { orderId = mainOut.orderId; break; }\n    if (mainOut?.body?.order_id) { orderId = mainOut.body.order_id; break; }\n    if (mainOut?.order_id) { orderId = mainOut.order_id; break; }\n  }\n  if (orderId) break;\n}\n\nconst callbackObj = {\n  status: 'MANUAL_REVIEW',\n  invoice_number: null,\n  failure_reason: `Billing orchestration error: ${errorMessage}`.slice(0, 950)\n};\nconst rawCallback = JSON.stringify(callbackObj);\nconst callbackTimestamp = String(Math.floor(Date.now() / 1000));\nconst callbackSignature = crypto.createHmac('sha256', secret).update(`${callbackTimestamp}.${rawCallback}`).digest('hex');\n\nreturn [{\n  json: {\n    orderId,\n    workflowName: workflow.name || 'order-processing',\n    executionId: execution.id || 'unknown',\n    executionUrl: execution.url || `http://localhost:5678/execution/${execution.id || ''}`,\n    errorMessage,\n    rawCallback,\n    callbackTimestamp,\n    callbackSignature\n  }\n}];"
+      },
+      "id": "err-code-2",
+      "name": "Extract Order ID & Sign MANUAL_REVIEW",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [480, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "string": [
+            {
+              "value1": "={{$json.orderId}}",
+              "operation": "isNotEmpty"
+            }
+          ]
+        }
+      },
+      "id": "err-if-3",
+      "name": "Has Order ID?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [720, 300]
+    },
+    {
+      "parameters": {
+        "method": "PATCH",
+        "url": "=http://php-storefront:8000/api/store/internal/orders/{{$json.orderId}}/status",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "Content-Type", "value": "application/json" },
+            { "name": "X-Timestamp", "value": "={{$json.callbackTimestamp}}" },
+            { "name": "X-Signature", "value": "={{$json.callbackSignature}}" }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{$json.rawCallback}}",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "id": "err-http-4",
+      "name": "Mark Order MANUAL_REVIEW in PHP",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [980, 200]
+    },
+    {
+      "parameters": {
+        "fromEmail": "alerts@gstengine.in",
+        "toEmail": "ops-alerts@gstengine.in",
+        "subject": "=[OPS ALERT] Order {{$json.orderId || 'Unknown'}} moved to MANUAL_REVIEW",
+        "emailFormat": "text",
+        "text": "=An order processing workflow failed permanently after retries.\n\nOrder ID: {{$json.orderId || 'Not found'}}\nWorkflow: {{$json.workflowName}}\nExecution ID: {{$json.executionId}}\nExecution URL: {{$json.executionUrl}}\nError: {{$json.errorMessage}}\n\nAction Required: Inspect .NET Billing service health and click 'Retry Billing' in the Admin Operations Dashboard."
+      },
+      "id": "err-email-5",
+      "name": "Send Ops Alert Email (Mailpit)",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [980, 420],
+      "credentials": {
+        "smtp": {
+          "id": "mailpit-smtp-001",
+          "name": "Mailpit Local SMTP"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Error Trigger": {
+      "main": [[{ "node": "Extract Order ID & Sign MANUAL_REVIEW", "type": "main", "index": 0 }]]
+    },
+    "Extract Order ID & Sign MANUAL_REVIEW": {
+      "main": [[
+        { "node": "Has Order ID?", "type": "main", "index": 0 },
+        { "node": "Send Ops Alert Email (Mailpit)", "type": "main", "index": 0 }
+      ]]
+    },
+    "Has Order ID?": {
+      "main": [[{ "node": "Mark Order MANUAL_REVIEW in PHP", "type": "main", "index": 0 }], []]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

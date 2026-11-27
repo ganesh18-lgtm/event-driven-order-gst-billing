@@ -1,0 +1,74 @@
+{
+  "id": "inventory-sync-001",
+  "name": "inventory-sync",
+  "active": true,
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "inventory-sync",
+        "responseMode": "onReceived",
+        "options": {
+          "rawBody": true
+        }
+      },
+      "id": "inv-webhook-1",
+      "name": "Webhook - Inventory Sync",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "webhookId": "inventory-sync-webhook-001",
+      "position": [200, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const crypto = require('crypto');\nconst item = $input.first();\nconst secret = $env.WEBHOOK_SECRET || '';\nif (!secret) throw new Error('500 Configuration Error: WEBHOOK_SECRET missing');\n\nconst headers = item.json.headers || {};\nconst providedSig = String(headers['x-signature'] || headers['X-Signature'] || '').trim().toLowerCase();\nconst timestampRaw = String(headers['x-timestamp'] || headers['X-Timestamp'] || '').trim();\nif (!providedSig || !timestampRaw) {\n  throw new Error('401 Unauthorized: Missing X-Signature or X-Timestamp header');\n}\n\nconst ts = Number(timestampRaw);\nif (!Number.isInteger(ts) || Math.abs(Math.floor(Date.now() / 1000) - ts) > 300) {\n  throw new Error('401 Unauthorized: Request timestamp outside allowed replay window');\n}\n\nlet rawBody = '';\nif (item.binary && item.binary.data && item.binary.data.data) {\n  rawBody = Buffer.from(item.binary.data.data, 'base64').toString('utf8');\n} else {\n  rawBody = JSON.stringify(item.json.body || item.json);\n}\n\nconst expectedSig = crypto.createHmac('sha256', secret).update(`${timestampRaw}.${rawBody}`).digest('hex');\nif (providedSig.length !== expectedSig.length || !crypto.timingSafeEqual(Buffer.from(expectedSig), Buffer.from(providedSig))) {\n  throw new Error('401 Unauthorized: Invalid X-Signature HMAC');\n}\n\nconst body = item.json.body || JSON.parse(rawBody);\nconst initPayload = {\n  sku: body.sku,\n  initial_qty: Number(body.initial_qty ?? 0),\n  low_stock_threshold: Number(body.low_stock_threshold ?? 5)\n};\nconst initRaw = JSON.stringify(initPayload);\nconst initTs = String(Math.floor(Date.now() / 1000));\nconst signature = crypto.createHmac('sha256', secret).update(`${initTs}.${initRaw}`).digest('hex');\n\nreturn [{\n  json: {\n    sku: initPayload.sku,\n    rawBody: initRaw,\n    timestamp: initTs,\n    signature\n  }\n}];"
+      },
+      "id": "inv-hmac-2",
+      "name": "Verify HMAC & Sign Init Payload",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [460, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://dotnet-billing:8080/api/billing/inventory/initialize",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "Content-Type", "value": "application/json" },
+            { "name": "X-Timestamp", "value": "={{$json.timestamp}}" },
+            { "name": "X-Signature", "value": "={{$json.signature}}" }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{$json.rawBody}}",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "id": "inv-http-3",
+      "name": "Initialize Inventory in .NET",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [740, 300],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    }
+  ],
+  "connections": {
+    "Webhook - Inventory Sync": {
+      "main": [[{ "node": "Verify HMAC & Sign Init Payload", "type": "main", "index": 0 }]]
+    },
+    "Verify HMAC & Sign Init Payload": {
+      "main": [[{ "node": "Initialize Inventory in .NET", "type": "main", "index": 0 }]]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "errorWorkflow": "ops-error-handler-001"
+  }
+}

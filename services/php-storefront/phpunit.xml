@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<phpunit xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:noNamespaceSchemaLocation="vendor/phpunit/phpunit/phpunit.xsd"
+         bootstrap="vendor/autoload.php"
+         colors="true">
+    <testsuites>
+        <testsuite name="Unit">
+            <directory>tests/Unit</directory>
+        </testsuite>
+    </testsuites>
+    <php>
+        <env name="APP_ENV" value="testing"/>
+        <env name="JWT_SECRET" value="unit_test_jwt_secret_key_minimum_32_bytes_01"/>
+        <env name="JWT_ISSUER" value="gst-order-engine"/>
+        <env name="JWT_AUDIENCE" value="gst-order-engine"/>
+        <env name="WEBHOOK_SECRET" value="unit_test_hmac_secret_key_32_bytes_01"/>
+    </php>
+</phpunit>

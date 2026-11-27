@@ -1,0 +1,285 @@
+{
+  "id": "order-processing-001",
+  "name": "order-processing",
+  "active": true,
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "order-created",
+        "responseMode": "onReceived",
+        "options": {
+          "rawBody": true
+        }
+      },
+      "id": "ord-webhook-1",
+      "name": "Webhook - Order Created",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "webhookId": "order-created-webhook-001",
+      "position": [180, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const crypto = require('crypto');\nconst item = $input.first();\nconst secret = $env.WEBHOOK_SECRET || '';\nif (!secret) throw new Error('500 Configuration Error: WEBHOOK_SECRET missing');\n\nconst headers = item.json.headers || {};\nconst providedSig = String(headers['x-signature'] || headers['X-Signature'] || '').trim().toLowerCase();\nconst timestampRaw = String(headers['x-timestamp'] || headers['X-Timestamp'] || '').trim();\nif (!providedSig || !timestampRaw) {\n  throw new Error('401 Unauthorized: Missing X-Signature or X-Timestamp header');\n}\n\nconst ts = Number(timestampRaw);\nif (!Number.isInteger(ts) || Math.abs(Math.floor(Date.now() / 1000) - ts) > 300) {\n  throw new Error('401 Unauthorized: Request timestamp outside allowed replay window');\n}\n\nlet rawBody = '';\nif (item.binary && item.binary.data && item.binary.data.data) {\n  rawBody = Buffer.from(item.binary.data.data, 'base64').toString('utf8');\n} else {\n  rawBody = JSON.stringify(item.json.body || item.json);\n}\n\nconst expectedSig = crypto.createHmac('sha256', secret).update(`${timestampRaw}.${rawBody}`).digest('hex');\nif (providedSig.length !== expectedSig.length || !crypto.timingSafeEqual(Buffer.from(expectedSig), Buffer.from(providedSig))) {\n  throw new Error('401 Unauthorized: Invalid X-Signature HMAC');\n}\n\nconst body = item.json.body || JSON.parse(rawBody);\nconst billingRawBody = JSON.stringify(body);\nconst billingTs = String(Math.floor(Date.now() / 1000));\nconst billingSignature = crypto.createHmac('sha256', secret).update(`${billingTs}.${billingRawBody}`).digest('hex');\n\nreturn [{\n  json: {\n    orderId: body.order_id,\n    customerName: body.user?.name || 'Customer',\n    customerEmail: body.user?.email || 'customer@example.com',\n    rawBody: billingRawBody,\n    billingTimestamp: billingTs,\n    billingSignature,\n    orderPayload: body\n  }\n}];"
+      },
+      "id": "ord-hmac-2",
+      "name": "Verify HMAC & Sign Billing Request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [440, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://dotnet-billing:8080/api/billing/process",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "Content-Type", "value": "application/json" },
+            { "name": "Idempotency-Key", "value": "={{$json.orderId}}" },
+            { "name": "X-Timestamp", "value": "={{$json.billingTimestamp}}" },
+            { "name": "X-Signature", "value": "={{$json.billingSignature}}" }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{$json.rawBody}}",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          },
+          "timeout": 15000
+        }
+      },
+      "id": "ord-billing-3",
+      "name": "Call .NET Billing Engine",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [700, 300],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "parameters": {
+        "jsCode": "const res = $input.first().json;\nconst ctx = $('Verify HMAC & Sign Billing Request').first().json;\nconst statusCode = Number(res.statusCode || 500);\n\nif (statusCode >= 500) {\n  throw new Error(`.NET Billing returned HTTP ${statusCode}: ${JSON.stringify(res.body || {})}`);\n}\n\nreturn [{\n  json: {\n    statusCode,\n    body: res.body || {},\n    orderId: ctx.orderId,\n    customerName: ctx.customerName,\n    customerEmail: ctx.customerEmail\n  }\n}];"
+      },
+      "id": "ord-guard-4",
+      "name": "Check 5xx Retry Boundary",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [940, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "number": [
+            {
+              "value1": "={{$json.statusCode}}",
+              "operation": "equal",
+              "value2": 200
+            }
+          ]
+        }
+      },
+      "id": "ord-if-5",
+      "name": "Billing Succeeded (200)?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [1160, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const crypto = require('crypto');\nconst data = $input.first().json;\nconst secret = $env.WEBHOOK_SECRET || '';\n\nconst payload = {\n  status: 'CONFIRMED',\n  invoice_number: data.body.invoice_number,\n  failure_reason: null\n};\nconst rawCallback = JSON.stringify(payload);\nconst callbackTimestamp = String(Math.floor(Date.now() / 1000));\nconst callbackSignature = crypto.createHmac('sha256', secret).update(`${callbackTimestamp}.${rawCallback}`).digest('hex');\n\nreturn [{\n  json: {\n    ...data,\n    invoiceNumber: data.body.invoice_number,\n    grandTotal: data.body.grand_total,\n    taxType: data.body.tax_type,\n    cgst: data.body.cgst,\n    sgst: data.body.sgst,\n    igst: data.body.igst,\n    updatedStocks: data.body.updated_stocks || [],\n    rawCallback,\n    callbackTimestamp,\n    callbackSignature\n  }\n}];"
+      },
+      "id": "ord-prep-ok-6",
+      "name": "Prepare CONFIRMED Callback",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1400, 180]
+    },
+    {
+      "parameters": {
+        "method": "PATCH",
+        "url": "=http://php-storefront:8000/api/store/internal/orders/{{$json.orderId}}/status",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "Content-Type", "value": "application/json" },
+            { "name": "X-Timestamp", "value": "={{$json.callbackTimestamp}}" },
+            { "name": "X-Signature", "value": "={{$json.callbackSignature}}" }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{$json.rawCallback}}",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "id": "ord-php-ok-7",
+      "name": "Mark Order CONFIRMED in PHP",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1680, 60]
+    },
+    {
+      "parameters": {
+        "fromEmail": "billing@gstengine.in",
+        "toEmail": "={{$json.customerEmail}}",
+        "subject": "=GST Invoice {{$json.invoiceNumber}} Confirmed (Order {{$json.orderId}})",
+        "emailFormat": "text",
+        "text": "=Hello {{$json.customerName}},\n\nYour order {{$json.orderId}} has been confirmed and billed.\n\nInvoice Number: {{$json.invoiceNumber}}\nSupply Type: {{$json.taxType}}\nCGST: INR {{$json.cgst}} | SGST: INR {{$json.sgst}} | IGST: INR {{$json.igst}}\nGrand Total: INR {{$json.grandTotal}}\n\nTrack your order and download your GST Tax Invoice PDF via:\nhttp://localhost:8080/orders/{{$json.orderId}}\n\nThank you for shopping with BharatCore Tech Supplies."
+      },
+      "id": "ord-mail-ok-8",
+      "name": "Send Invoice Email (Mailpit)",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [1680, 200],
+      "credentials": {
+        "smtp": {
+          "id": "mailpit-smtp-001",
+          "name": "Mailpit Local SMTP"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const crypto = require('crypto');\nconst data = $input.first().json;\nconst secret = $env.WEBHOOK_SECRET || '';\nconst stocks = Array.isArray(data.updatedStocks) ? data.updatedStocks : [];\n\nreturn stocks.map(s => {\n  const bodyObj = { available_qty: Number(s.available_qty) };\n  const rawStockBody = JSON.stringify(bodyObj);\n  const stockTimestamp = String(Math.floor(Date.now() / 1000));\n  const stockSignature = crypto.createHmac('sha256', secret).update(`${stockTimestamp}.${rawStockBody}`).digest('hex');\n  return {\n    json: {\n      sku: s.sku,\n      rawStockBody,\n      stockTimestamp,\n      stockSignature\n    }\n  };\n});"
+      },
+      "id": "ord-stock-prep-12",
+      "name": "Prepare Stock Sync Payloads",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1680, 340]
+    },
+    {
+      "parameters": {
+        "method": "PATCH",
+        "url": "=http://php-storefront:8000/api/store/internal/products/{{$json.sku}}/stock",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "Content-Type", "value": "application/json" },
+            { "name": "X-Timestamp", "value": "={{$json.stockTimestamp}}" },
+            { "name": "X-Signature", "value": "={{$json.stockSignature}}" }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{$json.rawStockBody}}",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "id": "ord-stock-sync-13",
+      "name": "Sync Display Stock in PHP",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1940, 340]
+    },
+    {
+      "parameters": {
+        "jsCode": "const crypto = require('crypto');\nconst data = $input.first().json;\nconst secret = $env.WEBHOOK_SECRET || '';\nconst reason = data.body?.message || 'Insufficient stock';\n\nconst payload = {\n  status: 'FAILED',\n  invoice_number: null,\n  failure_reason: reason\n};\nconst rawCallback = JSON.stringify(payload);\nconst callbackTimestamp = String(Math.floor(Date.now() / 1000));\nconst callbackSignature = crypto.createHmac('sha256', secret).update(`${callbackTimestamp}.${rawCallback}`).digest('hex');\n\nreturn [{\n  json: {\n    ...data,\n    failureReason: reason,\n    rawCallback,\n    callbackTimestamp,\n    callbackSignature\n  }\n}];"
+      },
+      "id": "ord-prep-fail-9",
+      "name": "Prepare FAILED Callback",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1400, 480]
+    },
+    {
+      "parameters": {
+        "method": "PATCH",
+        "url": "=http://php-storefront:8000/api/store/internal/orders/{{$json.orderId}}/status",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "Content-Type", "value": "application/json" },
+            { "name": "X-Timestamp", "value": "={{$json.callbackTimestamp}}" },
+            { "name": "X-Signature", "value": "={{$json.callbackSignature}}" }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{$json.rawCallback}}",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "id": "ord-php-fail-10",
+      "name": "Mark Order FAILED in PHP",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1680, 460]
+    },
+    {
+      "parameters": {
+        "fromEmail": "billing@gstengine.in",
+        "toEmail": "={{$json.customerEmail}}",
+        "subject": "=Order {{$json.orderId}} Could Not Be Fulfilled",
+        "emailFormat": "text",
+        "text": "=Hello {{$json.customerName}},\n\nUnfortunately your order {{$json.orderId}} failed during inventory reservation.\nReason: {{$json.failureReason}}\n\nNo invoice was issued. Please try again after restock."
+      },
+      "id": "ord-mail-fail-11",
+      "name": "Send Stock Failure Email (Mailpit)",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [1680, 600],
+      "credentials": {
+        "smtp": {
+          "id": "mailpit-smtp-001",
+          "name": "Mailpit Local SMTP"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Webhook - Order Created": {
+      "main": [[{ "node": "Verify HMAC & Sign Billing Request", "type": "main", "index": 0 }]]
+    },
+    "Verify HMAC & Sign Billing Request": {
+      "main": [[{ "node": "Call .NET Billing Engine", "type": "main", "index": 0 }]]
+    },
+    "Call .NET Billing Engine": {
+      "main": [[{ "node": "Check 5xx Retry Boundary", "type": "main", "index": 0 }]]
+    },
+    "Check 5xx Retry Boundary": {
+      "main": [[{ "node": "Billing Succeeded (200)?", "type": "main", "index": 0 }]]
+    },
+    "Billing Succeeded (200)?": {
+      "main": [
+        [{ "node": "Prepare CONFIRMED Callback", "type": "main", "index": 0 }],
+        [{ "node": "Prepare FAILED Callback", "type": "main", "index": 0 }]
+      ]
+    },
+    "Prepare CONFIRMED Callback": {
+      "main": [[
+        { "node": "Mark Order CONFIRMED in PHP", "type": "main", "index": 0 },
+        { "node": "Send Invoice Email (Mailpit)", "type": "main", "index": 0 },
+        { "node": "Prepare Stock Sync Payloads", "type": "main", "index": 0 }
+      ]]
+    },
+    "Prepare Stock Sync Payloads": {
+      "main": [[{ "node": "Sync Display Stock in PHP", "type": "main", "index": 0 }]]
+    },
+    "Prepare FAILED Callback": {
+      "main": [[
+        { "node": "Mark Order FAILED in PHP", "type": "main", "index": 0 },
+        { "node": "Send Stock Failure Email (Mailpit)", "type": "main", "index": 0 }
+      ]]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "errorWorkflow": "ops-error-handler-001"
+  }
+}

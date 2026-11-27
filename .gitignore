@@ -1,0 +1,54 @@
+# Environment & confidential configuration
+.env
+.env.*
+!.env.example
+services/**/.env
+services/**/.env.*
+!services/**/.env.example
+
+# Keys, certificates, and credentials
+*.pem
+*.key
+*.crt
+*.cer
+*.pfx
+*.p12
+*.jks
+*.secrets
+
+# Dependencies
+node_modules/
+services/php-storefront/vendor/
+
+# Build artifacts & caches
+frontend/dist/
+frontend/*.tsbuildinfo
+*.tsbuildinfo
+services/dotnet-billing/**/bin/
+services/dotnet-billing/**/obj/
+services/php-storefront/bootstrap/cache/*.php
+!services/php-storefront/bootstrap/cache/.gitkeep
+
+# Runtime storage, user uploads, generated PDFs, and logs
+services/php-storefront/public/storage
+services/php-storefront/storage/app/public/*
+services/php-storefront/storage/framework/cache/*
+services/php-storefront/storage/framework/sessions/*
+services/php-storefront/storage/framework/views/*
+services/php-storefront/storage/logs/*
+!services/php-storefront/storage/**/.gitignore
+services/dotnet-billing/**/storage/
+*.pdf
+*.log
+*.sqlite
+*.sqlite3
+*.db
+
+# Local planning notes, IDE, and OS metadata
+*_implementation_plan.md
+*_upgrade_plan.md
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini

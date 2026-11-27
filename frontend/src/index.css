@@ -1,0 +1,62 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html.dark input,
+  html.dark select,
+  html.dark textarea {
+    background-color: rgb(15 23 42);
+    border-color: rgb(51 65 85);
+    color: rgb(241 245 249);
+  }
+
+  html.dark input::placeholder,
+  html.dark textarea::placeholder {
+    color: rgb(148 163 184);
+  }
+}
+
+/* Global dark-mode polish for card surfaces and tables */
+html.dark .bg-white {
+  background-color: rgb(15 23 42);
+}
+html.dark .bg-white\/95 {
+  background-color: rgba(15, 23, 42, 0.95);
+}
+html.dark .bg-slate-50 {
+  background-color: rgb(2 6 23);
+}
+html.dark .bg-slate-100 {
+  background-color: rgb(30 41 59);
+}
+html.dark .border-slate-200 {
+  border-color: rgb(51 65 85);
+}
+html.dark .border-slate-100 {
+  border-color: rgb(30 41 59);
+}
+html.dark .divide-slate-100 > :not([hidden]) ~ :not([hidden]) {
+  border-color: rgb(30 41 59);
+}
+html.dark .text-slate-900 {
+  color: rgb(248 250 252);
+}
+html.dark .text-slate-800 {
+  color: rgb(226 232 240);
+}
+html.dark .text-slate-700 {
+  color: rgb(203 213 225);
+}
+html.dark .text-slate-600 {
+  color: rgb(148 163 184);
+}
+html.dark .text-slate-500 {
+  color: rgb(148 163 184);
+}
+html.dark .hover\:bg-slate-50:hover {
+  background-color: rgb(30 41 59);
+}
+html.dark .hover\:bg-slate-100:hover {
+  background-color: rgb(51 65 85);
+}

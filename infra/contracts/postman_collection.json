@@ -1,0 +1,152 @@
+{
+  "info": {
+    "name": "Event-Driven Order & GST Billing Engine",
+    "_postman_id": "e8d4f2a1-9b3c-4d5e-8a1f-202611260001",
+    "description": "Locked API contracts across PHP Storefront, .NET Billing, and n8n Webhook Gateway.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    { "key": "baseUrl", "value": "http://localhost:8080" },
+    { "key": "n8nUrl", "value": "http://localhost:5678" },
+    { "key": "jwtToken", "value": "" },
+    { "key": "orderId", "value": "" },
+    { "key": "webhookSecret", "value": "" },
+    { "key": "customerPassword", "value": "" }
+  ],
+  "item": [
+    {
+      "name": "PHP Storefront",
+      "item": [
+        {
+          "name": "Register Customer",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "url": "{{baseUrl}}/api/store/auth/register",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Priya Sundaram\",\n  \"email\": \"priya@example.com\",\n  \"password\": \"{{customerPassword}}\",\n  \"role\": \"CUSTOMER\",\n  \"gstin\": \"33AAACP1234A1Z2\",\n  \"state_code\": \"33\"\n}"
+            }
+          }
+        },
+        {
+          "name": "Login",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "url": "{{baseUrl}}/api/store/auth/login",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"priya@example.com\",\n  \"password\": \"{{customerPassword}}\"\n}"
+            }
+          }
+        },
+        {
+          "name": "List Products",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/store/products"
+          }
+        },
+        {
+          "name": "Place Order (202 Accepted)",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "Authorization", "value": "Bearer {{jwtToken}}" }
+            ],
+            "url": "{{baseUrl}}/api/store/orders",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"shipping_state_code\": \"33\",\n  \"items\": [\n    { \"sku\": \"SKU-LAPTOP-001\", \"quantity\": 1 }\n  ]\n}"
+            }
+          }
+        },
+        {
+          "name": "Get Order Status",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{jwtToken}}" }],
+            "url": "{{baseUrl}}/api/store/orders/{{orderId}}"
+          }
+        },
+        {
+          "name": "Internal Update Order Status (HMAC)",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "X-Signature", "value": "<hmac-sha256-hex-of-raw-body>" }
+            ],
+            "url": "{{baseUrl}}/api/store/internal/orders/{{orderId}}/status",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"status\": \"CONFIRMED\",\n  \"invoice_number\": \"INV/2026-27/0001\",\n  \"failure_reason\": null\n}"
+            }
+          }
+        },
+        {
+          "name": "Admin Retry Order Billing",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Authorization", "value": "Bearer {{jwtToken}}" }],
+            "url": "{{baseUrl}}/api/store/admin/orders/{{orderId}}/retry"
+          }
+        }
+      ]
+    },
+    {
+      "name": ".NET Billing Engine",
+      "item": [
+        {
+          "name": "Process Billing (HMAC + Idempotency-Key)",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "Idempotency-Key", "value": "{{orderId}}" },
+              { "key": "X-Signature", "value": "<hmac-sha256-hex-of-raw-body>" }
+            ],
+            "url": "{{baseUrl}}/api/billing/process",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"event_id\": \"11111111-1111-1111-1111-111111111111\",\n  \"event_type\": \"order.created\",\n  \"order_id\": \"{{orderId}}\",\n  \"shipping_state_code\": \"33\",\n  \"user\": {\n    \"id\": 1,\n    \"name\": \"Priya Sundaram\",\n    \"email\": \"priya@example.com\",\n    \"gstin\": \"33AAACP1234A1Z2\",\n    \"state_code\": \"33\"\n  },\n  \"items\": [\n    {\n      \"product_id\": 1,\n      \"sku\": \"SKU-LAPTOP-001\",\n      \"name\": \"ThinkPad Pro Dock\",\n      \"hsn_code\": \"8471\",\n      \"quantity\": 1,\n      \"unit_price\": 12999.00,\n      \"gst_rate\": 18.00\n    }\n  ]\n}"
+            }
+          }
+        },
+        {
+          "name": "Download Invoice PDF",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{jwtToken}}" }],
+            "url": "{{baseUrl}}/api/billing/invoices/{{orderId}}/pdf"
+          }
+        },
+        {
+          "name": "Restock Inventory (Admin)",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "Authorization", "value": "Bearer {{jwtToken}}" }
+            ],
+            "url": "{{baseUrl}}/api/billing/inventory/restock",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"sku\": \"SKU-LAPTOP-001\",\n  \"quantity\": 25\n}"
+            }
+          }
+        },
+        {
+          "name": "GST Monthly Summary (Admin/Finance)",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{jwtToken}}" }],
+            "url": "{{baseUrl}}/api/billing/reports/gst-summary"
+          }
+        }
+      ]
+    }
+  ]
+}
